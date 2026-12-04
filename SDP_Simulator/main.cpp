@@ -1,0 +1,519 @@
+/* Name: Fadumo Awil and Vijay Varadarajan */
+/* Date: 11/29/2026 */
+/* Assignment: SDP 4 */
+/* Seat: XX Instructor: Osman Bulut Time: 10:20 */
+#include <FEHLCD.h>
+#include <FEHUtility.h>
+#include <FEHKeyboard.h>
+#include <FEHImages.h>
+#include <algorithm>
+#include <vector>
+#include <string>
+#include <array>
+#include <cstddef>
+
+struct Rect
+{
+    int x, y, width, height;
+};
+
+struct SpawnPoint
+{
+    int x, y;
+};
+
+struct LevelLayout
+{
+    // Platforms and obstacles are solid terrain for movement and gravity.
+    std::array<Rect, 4> platforms;
+    std::array<Rect, 2> obstacles;
+    std::array<Rect, 2> hazards;
+    std::array<Rect, 2> exits;
+    std::array<SpawnPoint, 2> starts;
+};
+
+const LevelLayout levels[] = {
+    {
+        {{{0, 218, 320, 22}, {30, 182, 55, 8}, {106, 155, 58, 8}, {178, 181, 55, 8}}},
+        {{{78, 204, 16, 14}, {210, 203, 16, 15}}},
+        {{{113, 212, 29, 6}, {237, 212, 27, 6}}},
+        {{{272, 194, 18, 24}, {296, 194, 18, 24}}},
+        {{{14, 202}, {39, 202}}}
+    },
+    {
+        // Reed Marsh: three low docks cross a flooded basin.
+        {{{0, 218, 320, 22}, {55, 186, 58, 8}, {126, 185, 78, 8}, {217, 175, 57, 8}}},
+        {{{8, 213, 4, 5}, {284, 210, 9, 8}}},
+        {{{73, 211, 114, 7}, {187, 211, 72, 7}}},
+        {{{271, 194, 18, 24}, {297, 194, 18, 24}}},
+        {{{14, 202}, {39, 202}}}
+    },
+    {
+        // High Ridge: start on the right and climb back left to the summit.
+        {{{0, 218, 320, 22}, {193, 177, 76, 8}, {112, 142, 76, 8}, {26, 106, 79, 8}}},
+        {{{176, 205, 11, 13}, {72, 196, 13, 22}}},
+        {{{96, 211, 48, 7}, {199, 211, 38, 7}}},
+        {{{28, 82, 18, 24}, {85, 82, 18, 24}}},
+        {{{302, 202}, {280, 202}}}
+    }
+};
+
+constexpr std::size_t levelCount = sizeof(levels) / sizeof(levels[0]);
+const std::array<unsigned int, 2> playerColors = {{CYAN, ORANGE}};
+
+enum class LevelStatus { Playing, RestartRequested, Completed, Ended };
+enum class ResultsChoice { NextLevel, RetryLevel, PlayAgain, Menu };
+
+struct LevelState
+{
+    std::size_t levelIndex = 0;
+    LevelStatus status = LevelStatus::Ended;
+
+    const LevelLayout& Layout() const { return levels[levelIndex]; }
+};
+
+void LoadFirstLevel(LevelState& state)
+{
+    state.levelIndex = 0;
+    state.status = LevelStatus::Playing;
+}
+
+bool Overlaps(const Rect& a, const Rect& b)
+{
+    return a.x < b.x + b.width && a.x + a.width > b.x
+        && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+// The gameplay loop handles restarting the attempt and resetting players and time.
+bool CheckHazardCollision(LevelState& state, const std::array<Rect, 2>& players)
+{
+    if (state.status != LevelStatus::Playing)
+        return false;
+
+    for (const Rect& player : players)
+    {
+        for (const Rect& hazard : state.Layout().hazards)
+        {
+            if (Overlaps(player, hazard))
+            {
+                state.status = LevelStatus::RestartRequested;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void LevelComplete(LevelState& state)
+{
+    if (state.status == LevelStatus::Playing)
+        state.status = LevelStatus::Completed;
+}
+
+// One can per player on each of the three elevated platforms.
+using Cargo = std::array<std::array<bool, 3>, 2>;
+
+int CanCount(const Cargo& cargo, size_t player)
+{
+    return std::count(cargo[player].begin(), cargo[player].end(), true);
+}
+
+bool CheckPlayersAtExit(LevelState& state, const std::array<Rect, 2>& players, const Cargo& cargo)
+{
+    if (state.status != LevelStatus::Playing)
+        return false;
+
+    if (CanCount(cargo, 0) != 3 || CanCount(cargo, 1) != 3) return false;
+    const auto& exits = state.Layout().exits;
+    if (!Overlaps(players[0], exits[0]) || !Overlaps(players[1], exits[1]))
+        return false;
+
+    LevelComplete(state);
+    return true;
+}
+
+bool CheckNextLevel(const LevelState& state, ResultsChoice choice)
+{
+    return state.status == LevelStatus::Completed
+        && choice == ResultsChoice::NextLevel && state.levelIndex + 1 < levelCount;
+}
+
+bool LoadNextLevel(LevelState& state)
+{
+    if (!CheckNextLevel(state, ResultsChoice::NextLevel))
+        return false;
+
+    ++state.levelIndex;
+    state.status = LevelStatus::Playing;
+    return true;
+}
+
+const unsigned int ink = 0x102C37, panel = 0x245164, mint = 0x8AE4AF;
+const char* names[] = {"Creekside", "Reed Marsh", "High Ridge"};
+const unsigned int skies[] = {0x274C60, 0x374A50, 0x403E60};
+const int limits[] = {90, 75, 60};
+
+struct Session {
+    int clears = 0, attempts = 0, litter = 0, lastTime = 0;
+} stats;
+
+void Fill(Rect r, unsigned int color)
+{
+    LCD.SetFontColor(color);
+    LCD.FillRectangle(r.x, r.y, r.width, r.height);
+}
+
+void Label(const std::string& text, int center, int y, float scale = 1)
+{
+    LCD.SetFontScale(scale);
+    LCD.SetFontColor(WHITE);
+    int width = static_cast<int>(12 * scale) * static_cast<int>(text.size());
+    LCD.WriteAt(text, center - width / 2, y);
+}
+
+struct Button {
+    Rect box;
+    std::string text;
+};
+
+int Choose(const std::vector<Button>& buttons)
+{
+    for (const auto& b : buttons) {
+        Fill(b.box, panel);
+        Label(b.text, b.box.x + b.box.width / 2, b.box.y + (b.box.height - 17) / 2);
+    }
+    LCD.Update();
+    int x, y;
+    while (LCD.Touch(&x, &y)) Sleep(10);
+    while (true) {
+        while (!LCD.Touch(&x, &y)) Sleep(10);
+        Rect tap{x,y,1,1};
+        while (LCD.Touch(&x, &y)) Sleep(10);
+        for (size_t i = 0; i < buttons.size(); ++i)
+            if (Overlaps(tap, buttons[i].box)) return i;
+    }
+}
+
+void Page(const std::string& title)
+{
+    LCD.Clear(ink);
+    Label(title,160,18);
+    Fill({108,43,104,2},mint);
+}
+
+ResultsChoice DisplayResults(const LevelState& state, int seconds, int litter)
+{
+    bool more = CheckNextLevel(state, ResultsChoice::NextLevel);
+    Page(more ? "Level complete" : "Valley restored!");
+    Label(names[state.levelIndex],160,54);
+    Label(std::to_string(seconds) + " sec   |   " + std::to_string(litter) + "/6 cans",160,82);
+    std::vector<Button> options = {{{52,159,216,30},"Play again"},{{52,196,216,30},"Main menu"}};
+    if (more) options.push_back({{52,122,216,30},"Next level"});
+    int result = Choose(options);
+    if (result == 2) return ResultsChoice::NextLevel;
+    return result == 0 ? ResultsChoice::PlayAgain : ResultsChoice::Menu;
+}
+
+struct Player {
+    Rect body;
+    int vy = 0;
+    bool grounded = true, jumpHeld = false;
+};
+
+// Move one pixel at a time so thin ledges block even a fast fall.
+bool Step(Player& player, const LevelLayout& layout, int dx, int dy)
+{
+    Rect next = player.body;
+    next.x += dx;
+    next.y += dy;
+    if (next.x < 0 || next.x + next.width > 320 || next.y < 52) return false;
+    for (Rect solid : layout.platforms) if (Overlaps(next, solid)) return false;
+    for (Rect solid : layout.obstacles) if (Overlaps(next, solid)) return false;
+    player.body = next;
+    return true;
+}
+
+using Players = std::array<Player, 2>;
+
+struct PlayerInput {
+    int direction;
+    bool jump, fastFall;
+};
+using Inputs = std::array<PlayerInput, 2>;
+
+Players LoadPlayers(const LevelLayout& layout)
+{
+    Players players{};
+    for (size_t i = 0; i < players.size(); ++i)
+        players[i].body = {layout.starts[i].x, layout.starts[i].y, 13, 16};
+    return players;
+}
+
+struct Countdown {
+    double start;
+    int duration;
+};
+
+Countdown StartTimer(const LevelState& state)
+{
+    return {TimeNow(), limits[state.levelIndex]};
+}
+
+bool CheckTimeExpired(LevelState& state, const Countdown& timer, int elapsed)
+{
+    if (elapsed < timer.duration) return false;
+    state.status = LevelStatus::RestartRequested;
+    return true;
+}
+
+void MovePlayers(Players& players, const LevelLayout& layout, const Inputs& inputs)
+{
+    for (size_t i = 0; i < players.size(); ++i) {
+        Player& p = players[i];
+        const auto& input = inputs[i];
+        for (int n = 0; n < 3 && input.direction; ++n)
+            if (!Step(p, layout, input.direction, 0)) break;
+        if (input.jump && !p.jumpHeld && p.grounded) p.vy = -12;
+        p.jumpHeld = input.jump;
+    }
+}
+
+void ApplyGravity(Players& players, const LevelLayout& layout, const Inputs& inputs)
+{
+    for (size_t i = 0; i < players.size(); ++i) {
+        Player& p = players[i];
+        int acceleration = inputs[i].fastFall && p.vy >= 0 ? 3 : 1;
+        p.vy = std::min(10, p.vy + acceleration);
+        p.grounded = false;
+        for (int n = 0; n < std::abs(p.vy); ++n) {
+            if (!Step(p, layout, 0, p.vy > 0 ? 1 : -1)) {
+                p.grounded = p.vy > 0;
+                p.vy = 0;
+                break;
+            }
+        }
+    }
+}
+
+Rect Can(const LevelLayout& layout, int index, size_t owner)
+{
+    Rect ledge = layout.platforms[index + 1];
+    return {ledge.x + ledge.width * (owner == 0 ? 1 : 3) / 4 - 3, ledge.y - 9, 7, 9};
+}
+
+void CollectCans(const LevelLayout& level, const Players& players, Cargo& cargo)
+{
+    for (size_t owner = 0; owner < players.size(); ++owner)
+        for (size_t k = 0; k < cargo[owner].size(); ++k)
+            if (Overlaps(players[owner].body, Can(level, k, owner))) cargo[owner][k] = true;
+}
+
+// Each brush stays on its supporting platform, including at both turnarounds.
+struct BrushRoute { int platform, leftInset, rightInset, framesPerPixel; };
+const std::vector<BrushRoute> routes[] = {
+    {{0, 150, 123, 3}},
+    {{2, 3, 3, 2}},
+    {{1, 2, 3, 2}, {2, 3, 2, 1}}
+};
+
+Rect BrushAt(const LevelLayout& layout, const BrushRoute& route, int frame)
+{
+    Rect deck = layout.platforms[route.platform];
+    int left = deck.x + route.leftInset;
+    int right = deck.x + deck.width - 12 - route.rightInset;
+    int span = right - left;
+    int phase = (frame / route.framesPerPixel) % (2 * span);
+    return {left + span - std::abs(span - phase), deck.y - 11, 12, 11};
+}
+
+void DrawBrush(Rect r, int frame)
+{
+    Fill({r.x+1,r.y+2,10,6},0xCA618A);
+    Fill({r.x+3,r.y,6,2},0xF9ADD1);
+    Fill({r.x+3,r.y+4,6,2},ink);
+    int shift = (frame / 5) % 2;
+    for (int x = 0; x < 10; x += 3)
+        Fill({r.x+x+shift,r.y+8,2,3},WHITE);
+}
+
+Rect Control(int player, int key)
+{
+    return {6 + player * 204 + key * 36, 28, 32, 22};
+}
+
+Inputs ReadPlayerInput()
+{
+    int x = 0, y = 0;
+    bool touched = LCD.Touch(&x, &y, false);
+    Inputs inputs{};
+    for (int i = 0; i < 2; ++i) {
+        auto pressed = [&](Key key, int button) {
+            return Keyboard.isPressed(key) || (touched && Overlaps({x,y,1,1}, Control(i,button)));
+        };
+        inputs[i].direction = pressed(i ? KEY_RIGHT : KEY_D, 2) - pressed(i ? KEY_LEFT : KEY_A, 0);
+        inputs[i].jump = pressed(i ? KEY_UP : KEY_W, 1);
+        inputs[i].fastFall = Keyboard.isPressed(i ? KEY_DOWN : KEY_S);
+    }
+    return inputs;
+}
+
+bool PlayAgain(ResultsChoice choice)
+{
+    return choice == ResultsChoice::PlayAgain;
+}
+
+ResultsChoice GameOver(LevelState& state, bool hitBrush)
+{
+    state.status = LevelStatus::Ended;
+    Page("Game over");
+    Label(hitBrush ? "Caught by a scrubber" : "Hit polluted water", 160, 60);
+    int choice = Choose({{{50,91,220,32},"Retry level"}, {{50,138,220,32},"Replay from start"},
+                         {{50,185,220,32},"Main menu"}});
+    if (choice == 0) {
+        state.status = LevelStatus::RestartRequested;
+        return ResultsChoice::RetryLevel;
+    }
+    return choice == 1 ? ResultsChoice::PlayAgain : ResultsChoice::Menu;
+}
+
+void DrawLevel(const LevelState& state, const std::array<Player,2>& players,
+               const Cargo& cargo, int remaining, int frame)
+{
+    const auto& level = state.Layout();
+    LCD.Clear(skies[state.levelIndex]);
+    LCD.SetFontColor(0xEFDB98);
+    LCD.FillCircle(265,77,12);
+    for (int x = 0; x < 320; ++x) {
+        int ridge = std::abs((x + 28 * static_cast<int>(state.levelIndex)) % 100 - 50);
+        LCD.SetFontColor(0x31565A);
+        LCD.DrawVerticalLine(x, 148 + ridge, 218);
+    }
+    for (Rect r : level.platforms) {
+        Fill(r,0x57473D);
+        Fill({r.x,r.y,r.width,3},mint);
+    }
+    for (Rect r : level.obstacles) Fill(r,0x97775E);
+    for (Rect r : level.hazards) Fill(r,0xEE5966);
+    for (const auto& route : routes[state.levelIndex]) DrawBrush(BrushAt(level, route, frame), frame);
+    for (int i = 0; i < 2; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            if (cargo[i][k]) continue;
+            Rect can = Can(level, k, i);
+            Fill(can, playerColors[i]);
+            Fill({can.x,can.y+2,can.width,2},WHITE);
+        }
+        Rect door = level.exits[i], p = players[i].body;
+        LCD.SetFontColor(playerColors[i]);
+        LCD.DrawRectangle(door.x,door.y,door.width,door.height);
+        if (CanCount(cargo, i) < 3)
+            LCD.DrawHorizontalLine(door.y+10,door.x,door.x+door.width-1);
+        LCD.FillCircle(p.x+6,p.y+4,4);
+        Fill({p.x+2,p.y+7,9,7},playerColors[i]);
+        Fill({p.x+6,p.y+3,3,2},ink);
+        Fill({p.x+1,p.y+14,4,2},WHITE);
+        Fill({p.x+8,p.y+14,4,2},WHITE);
+        for (int k = 0; k < 3; ++k) {
+            Rect r = Control(i,k);
+            Fill(r,panel);
+            Label(k == 0 ? "<" : k == 1 ? "^" : ">",r.x+16,r.y+3);
+        }
+    }
+    Fill({0,0,320,24},ink);
+    for (int i = 0; i < 2; ++i) {
+        int x = i == 0 ? 8 : 254;
+        Fill({x,7,7,10},playerColors[i]);
+        Label(std::to_string(CanCount(cargo,i)) + "/3",x+32,4);
+    }
+    Label(std::string(names[state.levelIndex]) + " " + std::to_string(remaining) + "s",160,4);
+    LCD.Update();
+}
+
+void Play_Game()
+{
+    LevelState state;
+    LoadFirstLevel(state);
+    while (true) {
+        const auto& level = state.Layout();
+        Players players = LoadPlayers(level);
+        Cargo cargo{};
+        int frame = 0;
+        bool hitBrush = false;
+        ++stats.attempts;
+        state.status = LevelStatus::Playing;
+        Countdown timer = StartTimer(state);
+        int elapsed = 0;
+        while (state.status == LevelStatus::Playing) {
+            elapsed = static_cast<int>(TimeNow() - timer.start);
+            if (CheckTimeExpired(state, timer, elapsed)) break;
+            DrawLevel(state, players, cargo, timer.duration - elapsed, frame);
+            Inputs inputs = ReadPlayerInput();
+            MovePlayers(players, level, inputs);
+            ApplyGravity(players, level, inputs);
+            CollectCans(level, players, cargo);
+            std::array<Rect,2> bodies = {{players[0].body,players[1].body}};
+            for (const auto& route : routes[state.levelIndex]) {
+                Rect brush = BrushAt(level, route, frame);
+                if (Overlaps(bodies[0],brush) || Overlaps(bodies[1],brush)) hitBrush = true;
+            }
+            if (hitBrush) state.status = LevelStatus::RestartRequested;
+            else if (!CheckHazardCollision(state,bodies)) CheckPlayersAtExit(state,bodies,cargo);
+            ++frame;
+            Sleep(16);
+        }
+        if (state.status == LevelStatus::RestartRequested) {
+            if (elapsed >= timer.duration) continue;
+            ResultsChoice choice = GameOver(state, hitBrush);
+            if (choice == ResultsChoice::Menu) return;
+            if (PlayAgain(choice)) LoadFirstLevel(state);
+            continue;
+        }
+        int litter = CanCount(cargo,0) + CanCount(cargo,1);
+        ++stats.clears;
+        stats.litter += litter;
+        stats.lastTime = elapsed;
+        auto choice = DisplayResults(state,elapsed,litter);
+        if (CheckNextLevel(state,choice)) LoadNextLevel(state);
+        else if (PlayAgain(choice)) LoadFirstLevel(state);
+        else return;
+    }
+}
+
+int main()
+{
+    // Support launching from the project or its parent workspace.
+    const char* path = std::ifstream("valley.png").good() ? "valley.png" : "SDP_Simulator/valley.png";
+    FEHImage title(path);
+    while (true) {
+        LCD.Clear(ink);
+        title.Draw(0,0);
+        Label("Valley Cleanup",160,26,1.5);
+        int choice = Choose({{{24,82,272,37},"Play"},{{24,128,130,35},"Statistics"},
+                             {{166,128,130,35},"Controls"},{{24,173,130,35},"Credits"},
+                             {{166,173,130,35},"Quit"}});
+        if (choice == 4) return 0;
+        if (choice == 0) { Play_Game(); continue; }
+        if (choice == 1) {
+            Page("Session statistics");
+            Label("Level clears  " + std::to_string(stats.clears),160,65);
+            Label("Attempts  " + std::to_string(stats.attempts),160,94);
+            Label("Cans recovered  " + std::to_string(stats.litter),160,123);
+            Label("Last clear  " + std::to_string(stats.lastTime) + "s",160,152);
+        } else if (choice == 2) {
+            Page("How to play");
+            Label("Cyan: A/D move, W jump",160,54);
+            Label("Amber: arrows, Up jumps",160,77);
+            Label("S / Down: fall faster",160,100);
+            Label("Avoid spills and scrubbers",160,123);
+            Label("Get 3 cans of your color",160,146);
+            Label("Both reach matching gates.",160,169);
+        } else {
+            Page("Credits");
+            Label("Fadumo Awil",160,65);
+            Label("Vijay Varadarajan",160,91);
+            Label("Game inspirations",160,127);
+            Label("Super Mario Run",160,150);
+            Label("Fireboy and Watergirl",160,173);
+        }
+        Choose({{{56,200,208,32},"Main menu"}});
+    }
+}
