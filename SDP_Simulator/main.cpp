@@ -528,7 +528,7 @@ int main()
     while (true) {
         LCD.Clear(ink);
         title.Draw(0,0);
-        Label("Valley Cleanup",160,26,1.5);
+        Label("EcoQuest",160,26,1.5);
         int choice = Choose({{{24,82,272,37},"Play"},{{24,128,130,35},"Statistics"},
                              {{166,128,130,35},"Controls"},{{24,173,130,35},"Credits"},
                              {{166,173,130,35},"Quit"}});
