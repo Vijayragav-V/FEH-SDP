@@ -16,11 +16,20 @@ struct Rect
     int x, y, width, height;
 };
 
-struct Player {
-    Rect body;
-    bool cans[3] = {};
-    int verticalSpeed = 0;
-    bool grounded = true, jumpHeld = false;
+bool Overlaps(const Rect& a, const Rect& b)
+{
+    return a.x < b.x + b.width && a.x + a.width > b.x
+        && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+class Platform {
+public:
+    Platform(int x, int y, int width, int height) : bounds{x, y, width, height} {}
+    Rect Bounds() const { return bounds; }
+    bool Blocks(Rect player) const { return Overlaps(bounds, player); }
+
+private:
+    Rect bounds;
 };
 
 struct SpawnPoint
@@ -31,11 +40,36 @@ struct SpawnPoint
 struct LevelLayout
 {
     // Platforms and obstacles are solid terrain for movement and gravity.
-    Rect platforms[4];
-    Rect obstacles[2];
+    Platform platforms[4];
+    Platform obstacles[2];
     Rect hazards[2];
     Rect exits[2];
     SpawnPoint starts[2];
+};
+
+struct PlayerInput {
+    int direction;
+    bool jump, fastFall;
+};
+
+class Player {
+public:
+    Player(int x = 0, int y = 0) : body{x, y, 13, 16} {}
+    Rect Bounds() const { return body; }
+    void Move(const LevelLayout& layout, const PlayerInput& input);
+    void Fall(const LevelLayout& layout, bool fastFall);
+    void CollectCan(int index, Rect can) {
+        if (Overlaps(body, can)) cans[index] = true;
+    }
+    bool HasCan(int index) const { return cans[index]; }
+    int CanCount() const;
+
+private:
+    Rect body;
+    bool cans[3] = {};
+    int verticalSpeed = 0;
+    bool grounded = true, jumpHeld = false;
+    bool Step(const LevelLayout& layout, int dx, int dy);
 };
 
 const LevelLayout levels[] = {
@@ -83,12 +117,6 @@ void LoadFirstLevel(LevelState& state)
     state.status = LevelStatus::Playing;
 }
 
-bool Overlaps(const Rect& a, const Rect& b)
-{
-    return a.x < b.x + b.width && a.x + a.width > b.x
-        && a.y < b.y + b.height && a.y + a.height > b.y;
-}
-
 // The gameplay loop handles restarting the attempt and resetting players and time.
 bool CheckHazardCollision(LevelState& state, const Player players[])
 {
@@ -99,7 +127,7 @@ bool CheckHazardCollision(LevelState& state, const Player players[])
     {
         for (const Rect& hazard : levels[state.levelIndex].hazards)
         {
-            if (Overlaps(players[i].body, hazard))
+            if (Overlaps(players[i].Bounds(), hazard))
             {
                 state.status = LevelStatus::RestartRequested;
                 return true;
@@ -116,11 +144,11 @@ void LevelComplete(LevelState& state)
 }
 
 // One can per player on each of the three elevated platforms.
-int CanCount(const Player& player)
+int Player::CanCount() const
 {
     int total = 0;
     for (int i = 0; i < 3; ++i) {
-        if (player.cans[i]) ++total;
+        if (cans[i]) ++total;
     }
     return total;
 }
@@ -130,9 +158,9 @@ bool CheckPlayersAtExit(LevelState& state, const Player players[])
     if (state.status != LevelStatus::Playing)
         return false;
 
-    if (CanCount(players[0]) != 3 || CanCount(players[1]) != 3) return false;
+    if (players[0].CanCount() != 3 || players[1].CanCount() != 3) return false;
     const LevelLayout& level = levels[state.levelIndex];
-    if (!Overlaps(players[0].body, level.exits[0]) || !Overlaps(players[1].body, level.exits[1]))
+    if (!Overlaps(players[0].Bounds(), level.exits[0]) || !Overlaps(players[1].Bounds(), level.exits[1]))
         return false;
 
     LevelComplete(state);
@@ -222,28 +250,23 @@ ResultsChoice DisplayResults(const LevelState& state, int seconds, int litter)
 }
 
 // Move one pixel at a time so thin ledges block even a fast fall.
-bool Step(Player& player, const LevelLayout& layout, int dx, int dy)
+bool Player::Step(const LevelLayout& layout, int dx, int dy)
 {
-    Rect next = player.body;
+    Rect next = body;
     next.x += dx;
     next.y += dy;
     if (next.x < 0 || next.x + next.width > 320 || next.y < 52) return false;
-    for (Rect solid : layout.platforms) if (Overlaps(next, solid)) return false;
-    for (Rect solid : layout.obstacles) if (Overlaps(next, solid)) return false;
-    player.body = next;
+    for (const Platform& solid : layout.platforms) if (solid.Blocks(next)) return false;
+    for (const Platform& solid : layout.obstacles) if (solid.Blocks(next)) return false;
+    body = next;
     return true;
 }
 
 
-struct PlayerInput {
-    int direction;
-    bool jump, fastFall;
-};
-
 void LoadPlayers(Player players[], const LevelLayout& layout)
 {
     for (int i = 0; i < 2; ++i)
-        players[i].body = {layout.starts[i].x, layout.starts[i].y, 13, 16};
+        players[i] = Player(layout.starts[i].x, layout.starts[i].y);
 }
 
 struct Countdown {
@@ -263,39 +286,44 @@ bool CheckTimeExpired(LevelState& state, const Countdown& timer, int elapsed)
     return true;
 }
 
+void Player::Move(const LevelLayout& layout, const PlayerInput& input)
+{
+    for (int n = 0; n < 3 && input.direction; ++n)
+        if (!Step(layout, input.direction, 0)) break;
+    if (input.jump && !jumpHeld && grounded) verticalSpeed = -12;
+    jumpHeld = input.jump;
+}
+
 void MovePlayers(Player players[], const LevelLayout& layout, const PlayerInput inputs[])
 {
-    for (int i = 0; i < 2; ++i) {
-        Player& p = players[i];
-        const PlayerInput& input = inputs[i];
-        for (int n = 0; n < 3 && input.direction; ++n)
-            if (!Step(p, layout, input.direction, 0)) break;
-        if (input.jump && !p.jumpHeld && p.grounded) p.verticalSpeed = -12;
-        p.jumpHeld = input.jump;
+    for (int i = 0; i < 2; ++i)
+        players[i].Move(layout, inputs[i]);
+}
+
+void Player::Fall(const LevelLayout& layout, bool fastFall)
+{
+    int acceleration = fastFall && verticalSpeed >= 0 ? 3 : 1;
+    verticalSpeed += acceleration;
+    if (verticalSpeed > 10) verticalSpeed = 10;
+    grounded = false;
+    for (int n = 0; n < std::abs(verticalSpeed); ++n) {
+        if (!Step(layout, 0, verticalSpeed > 0 ? 1 : -1)) {
+            grounded = verticalSpeed > 0;
+            verticalSpeed = 0;
+            break;
+        }
     }
 }
 
 void ApplyGravity(Player players[], const LevelLayout& layout, const PlayerInput inputs[])
 {
-    for (int i = 0; i < 2; ++i) {
-        Player& p = players[i];
-        int acceleration = inputs[i].fastFall && p.verticalSpeed >= 0 ? 3 : 1;
-        p.verticalSpeed += acceleration;
-        if (p.verticalSpeed > 10) p.verticalSpeed = 10;
-        p.grounded = false;
-        for (int n = 0; n < std::abs(p.verticalSpeed); ++n) {
-            if (!Step(p, layout, 0, p.verticalSpeed > 0 ? 1 : -1)) {
-                p.grounded = p.verticalSpeed > 0;
-                p.verticalSpeed = 0;
-                break;
-            }
-        }
-    }
+    for (int i = 0; i < 2; ++i)
+        players[i].Fall(layout, inputs[i].fastFall);
 }
 
 Rect Can(const LevelLayout& layout, int index, int owner)
 {
-    Rect ledge = layout.platforms[index + 1];
+    Rect ledge = layout.platforms[index + 1].Bounds();
     return {ledge.x + ledge.width * (owner == 0 ? 1 : 3) / 4 - 3, ledge.y - 9, 7, 9};
 }
 
@@ -304,7 +332,7 @@ void CollectCans(const LevelLayout& level, Player players[])
     for (int owner = 0; owner < 2; ++owner) {
         for (int k = 0; k < 3; ++k) {
             Rect can = Can(level, k, owner);
-            if (Overlaps(players[owner].body, can)) players[owner].cans[k] = true;
+            players[owner].CollectCan(k, can);
         }
     }
 }
@@ -319,7 +347,7 @@ const std::vector<BrushRoute> routes[] = {
 
 Rect BrushAt(const LevelLayout& layout, const BrushRoute& route, int frame)
 {
-    Rect deck = layout.platforms[route.platform];
+    Rect deck = layout.platforms[route.platform].Bounds();
     int left = deck.x + route.leftInset;
     int right = deck.x + deck.width - 12 - route.rightInset;
     int span = right - left;
@@ -401,24 +429,25 @@ void DrawLevel(const LevelState& state, const Player players[], int remaining, i
         LCD.SetFontColor(0x31565A);
         LCD.DrawVerticalLine(x, 148 + ridge, 218);
     }
-    for (Rect r : level.platforms) {
+    for (const Platform& platform : level.platforms) {
+        Rect r = platform.Bounds();
         Fill(r,0x57473D);
         Fill({r.x,r.y,r.width,3},mint);
     }
-    for (Rect r : level.obstacles) Fill(r,0x97775E);
+    for (const Platform& obstacle : level.obstacles) Fill(obstacle.Bounds(),0x97775E);
     for (Rect r : level.hazards) Fill(r,0xEE5966);
     for (const BrushRoute& route : routes[state.levelIndex]) DrawBrush(BrushAt(level, route, frame), frame);
     for (int i = 0; i < 2; ++i) {
         for (int k = 0; k < 3; ++k) {
-            if (players[i].cans[k]) continue;
+            if (players[i].HasCan(k)) continue;
             Rect can = Can(level, k, i);
             Fill(can, playerColors[i]);
             Fill({can.x,can.y+2,can.width,2},WHITE);
         }
-        Rect door = level.exits[i], p = players[i].body;
+        Rect door = level.exits[i], p = players[i].Bounds();
         LCD.SetFontColor(playerColors[i]);
         LCD.DrawRectangle(door.x,door.y,door.width,door.height);
-        if (CanCount(players[i]) < 3)
+        if (players[i].CanCount() < 3)
             LCD.DrawHorizontalLine(door.y+10,door.x,door.x+door.width-1);
         LCD.FillCircle(p.x+6,p.y+4,4);
         Fill({p.x+2,p.y+7,9,7},playerColors[i]);
@@ -435,7 +464,7 @@ void DrawLevel(const LevelState& state, const Player players[], int remaining, i
     for (int i = 0; i < 2; ++i) {
         int x = i == 0 ? 8 : 254;
         Fill({x,7,7,10},playerColors[i]);
-        Label(std::to_string(CanCount(players[i])) + "/3",x+32,4);
+        Label(std::to_string(players[i].CanCount()) + "/3",x+32,4);
     }
     Label(std::string(names[state.levelIndex]) + " " + std::to_string(remaining) + "s",160,4);
     LCD.Update();
@@ -466,7 +495,7 @@ void Play_Game()
             CollectCans(level, players);
             for (const BrushRoute& route : routes[state.levelIndex]) {
                 Rect brush = BrushAt(level, route, frame);
-                if (Overlaps(players[0].body,brush) || Overlaps(players[1].body,brush)) hitBrush = true;
+                if (Overlaps(players[0].Bounds(),brush) || Overlaps(players[1].Bounds(),brush)) hitBrush = true;
             }
             if (hitBrush) state.status = LevelStatus::RestartRequested;
             else if (!CheckHazardCollision(state, players)) CheckPlayersAtExit(state, players);
@@ -480,7 +509,7 @@ void Play_Game()
             if (PlayAgain(choice)) LoadFirstLevel(state);
             continue;
         }
-        int litter = CanCount(players[0]) + CanCount(players[1]);
+        int litter = players[0].CanCount() + players[1].CanCount();
         ++stats.clears;
         stats.litter += litter;
         stats.lastTime = elapsed;
