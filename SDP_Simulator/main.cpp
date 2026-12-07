@@ -398,7 +398,7 @@ void LoadTrash(Pickup items[][3], LevelLayout level) {
             }
 
             items[owner][k].box = {center - 8, ledge.y - 16, 16, 16};
-            items[owner][k].kind = Random.RandInt() % 4;
+            items[owner][k].kind = Random.RandInt() % 2;
             items[owner][k].collected = false;
         }
     }
@@ -569,21 +569,26 @@ int GameOver(bool hitOilDrum) {
 }
 
 // Load game images
-int trashTypes = 4;
+int trashTypes = 2;
 
-FEHImage trashImages[2][4];
+FEHImage trashImages[2][2];
 FEHImage binImages[2];
 FEHImage oilDrumImage;
+FEHImage playerImages[2];
+FEHImage levelBackgrounds[3];
 
 // Load all sprites from the sprites folder
 void LoadSprites(std::string folder) {
     oilDrumImage.Open((folder + "sprites/oil_drum.png").c_str());
+    playerImages[0].Open((folder + "sprites/cyan_player.png").c_str());
+    playerImages[1].Open((folder + "sprites/amber_player.png").c_str());
+    levelBackgrounds[0].Open((folder + "sprites/level1_bg.png").c_str());
+    levelBackgrounds[1].Open((folder + "sprites/level2_bg.png").c_str());
+    levelBackgrounds[2].Open((folder + "sprites/level3_bg.png").c_str());
 
     std::string owner[2] = {"cyan_", "amber_"};
 
-    std::string files[4] = {
-        "bag.png", "can.png", "fish.png", "peel.png"
-    };
+    std::string files[2] = {"bag.png", "can.png"};
 
     for (int i = 0; i < 2; i++) {
         std::string prefix = folder + "sprites/" + owner[i];
@@ -598,19 +603,18 @@ void LoadSprites(std::string folder) {
 
 // Draw a player and their touchscreen controls
 void DrawPlayer(int number, Rect p) {
+
+    // Draw player image
+    playerImages[number].Draw(p.x, p.y);
+
+    // Draw touchscreen controls
     std::string arrows[3] = {"<", "^", ">"};
-
-    LCD.SetFontColor(playerColors[number]);
-
-    LCD.FillCircle(p.x + 6, p.y + 4, 4);
-    Fill({p.x + 2, p.y + 7, 9, 7}, playerColors[number]);
-    Fill({p.x + 6, p.y + 3, 3, 2}, ink);
-    Fill({p.x + 1, p.y + 14, 4, 2}, WHITE);
-    Fill({p.x + 8, p.y + 14, 4, 2}, WHITE);
 
     for (int k = 0; k < 3; k++) {
         Rect r = Control(number, k);
+
         Fill(r, panel);
+
         Label(arrows[k], r.x + 16, r.y + 3);
     }
 }
@@ -621,7 +625,16 @@ void DrawLevel(int levelNumber, Player players[], Pickup items[][3],
 
     LevelLayout level = levels[levelNumber];
 
-    LCD.Clear(skies[levelNumber]);
+    // Draw the correct background for the current level
+    if (levelNumber == 0) {
+        levelBackgrounds[0].Draw(0, 0);
+    }
+    else if (levelNumber == 1) {
+        levelBackgrounds[1].Draw(0, 0);
+    }
+    else if (levelNumber == 2) {
+        levelBackgrounds[2].Draw(0, 0);
+    }
 
     // Draw platforms
     for (int i = 0; i < 6; i++) {
