@@ -1,7 +1,6 @@
-
 /* Name: Fadumo Awil and Vijay Varadarajan */
 /* Date: 11/29/2026 */
-/* Assignment: SDP 4 */
+/* Assignment: SDP 5*/
 /* Seat: XX Instructor: Osman Bulut Time: 10:20 */
 
 #include <FEHLCD.h>
@@ -619,7 +618,7 @@ void DrawPlayer(int number, Rect p) {
     }
 }
 
-// Draw the entire level
+// Draw the whole level
 void DrawLevel(int levelNumber, Player players[], Pickup items[][3],
                int remaining, OilDrum drums[]) {
 
@@ -638,12 +637,12 @@ void DrawLevel(int levelNumber, Player players[], Pickup items[][3],
 
     // Draw platforms
     for (int i = 0; i < 6; i++) {
-        Fill(level.solids[i].bounds, mint);
+        Fill(level.solids[i].bounds, 0x49311F);
     }
 
     // Draw polluted water
     for (int i = 0; i < 2; i++) {
-        Fill(level.hazards[i], 0xEE5966);
+        Fill(level.hazards[i], 0xFF073A);
     }
 
     // Draw trash pickups
